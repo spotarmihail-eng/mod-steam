@@ -1,15 +1,14 @@
 [package]
-name = "mod-steam"
+name = "pristal-steam"
 version = "0.1.0"
 edition = "2021"
-description = "A desktop mod manager for Steam games"
+description = "Pristal-STEAM — Steam game mod manager"
 license = "MIT"
 
 [dependencies]
 anyhow = "1"
 dirs = "5"
 eframe = { version = "0.29.1", default-features = false, features = ["default_fonts", "glow"] }
-hex = "0.4"
 rfd = "0.15"
 reqwest = { version = "0.12", features = ["blocking", "json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
@@ -17,7 +16,6 @@ serde_json = "1"
 sha2 = "0.10"
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
-walkdir = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [profile.release]
