@@ -110,8 +110,35 @@ struct PristalApp {
 
 impl PristalApp {
     fn new() -> Self {
-        let library = load_library().unwrap_or_default();
+        let mut library = load_library().unwrap_or_default();
+        // Discover Steam games at startup and add new installations automatically.
+        let discovered = discover_steam_games();
+        let mut added = 0usize;
+        for (name, path) in discovered {
+            let already_listed = library.games.iter().any(|game| game.path.eq_ignore_ascii_case(&path));
+            if !already_listed {
+                library.games.push(Game {
+                    id: Uuid::new_v4(),
+                    name,
+                    path,
+                    mods: Vec::new(),
+                });
+                added += 1;
+            }
+        }
         let selected_game = library.games.first().map(|g| g.id);
+        let mut status = if added > 0 {
+            format!("Steam: автоматически найдено и добавлено новых игр: {added}")
+        } else {
+            format!("Проверка Steam завершена. Игр в библиотеке: {}", library.games.len())
+        };
+        let mut status_error = false;
+        if added > 0 {
+            if let Err(error) = save_library(&library) {
+                status = format!("Игры найдены, но не удалось сохранить библиотеку: {error}");
+                status_error = true;
+            }
+        }
         Self {
             library,
             selected_game,
@@ -127,13 +154,42 @@ impl PristalApp {
             new_mod_url: String::new(),
             new_mod_category: "Другое".to_owned(),
             details_open: true,
-            status: "Готово к работе".to_owned(),
-            status_error: false,
+            status,
+            status_error,
             busy: false,
             steam_candidates: Vec::new(),
             show_steam_picker: false,
             selected_steam_candidate: None,
         }
+    }
+
+    fn scan_steam_library(&mut self) {
+        let discovered = discover_steam_games();
+        let found = discovered.len();
+        let mut added = 0usize;
+        for (name, path) in discovered {
+            let already_listed = self.library.games.iter().any(|game| game.path.eq_ignore_ascii_case(&path));
+            if !already_listed {
+                let game = Game {
+                    id: Uuid::new_v4(),
+                    name,
+                    path,
+                    mods: Vec::new(),
+                };
+                if self.selected_game.is_none() {
+                    self.selected_game = Some(game.id);
+                }
+                self.library.games.push(game);
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.save();
+        }
+        self.set_status(
+            format!("Сканирование Steam завершено: найдено {found}, добавлено новых игр: {added}."),
+            false,
+        );
     }
 
     fn set_status(&mut self, message: impl Into<String>, error: bool) {
@@ -620,10 +676,8 @@ impl PristalApp {
                 if ui.button(RichText::new("＋ Добавить игру").color(TEAL)).clicked() {
                     actions.push(Action::OpenAddGame);
                 }
-                if ui.button(RichText::new("Обнаружить игры Steam").color(TEXT)).clicked() {
-                    self.steam_candidates = discover_steam_games();
-                    self.show_steam_picker = true;
-                    self.selected_steam_candidate = None;
+                if ui.button(RichText::new("↻ Сканировать Steam").color(TEXT)).clicked() {
+                    self.scan_steam_library();
                 }
             });
         });
@@ -1448,51 +1502,125 @@ fn google_drive_file_id(url: &Url) -> Option<String> {
     url.query_pairs().find(|(k, _)| k == "id").map(|(_, v)| v.into_owned())
 }
 
-fn discover_steam_games() -> Vec<(String, String)> {
+#[cfg(target_os = "windows")]
+fn steam_registry_roots() -> Vec<PathBuf> {
+    use std::process::Command;
+
+    let keys = [
+        ("HKCU\\Software\\Valve\\Steam", "SteamPath"),
+        ("HKLM\\SOFTWARE\\WOW6432Node\\Valve\\Steam", "InstallPath"),
+        ("HKLM\\SOFTWARE\\Valve\\Steam", "InstallPath"),
+    ];
     let mut roots = Vec::new();
-    if let Some(p) = std::env::var_os("PROGRAMFILES(X86)") {
-        roots.push(PathBuf::from(p).join("Steam"));
-    }
-    if let Some(p) = std::env::var_os("PROGRAMFILES") {
-        roots.push(PathBuf::from(p).join("Steam"));
-    }
-    if let Some(p) = std::env::var_os("LOCALAPPDATA") {
-        roots.push(PathBuf::from(p).join("Steam"));
-    }
-    let mut libraries = Vec::new();
-    for root in roots {
-        if root.join("steamapps").is_dir() {
-            libraries.push(root.clone());
-        }
-        let vdf = root.join("steamapps").join("libraryfolders.vdf");
-        if let Ok(text) = fs::read_to_string(vdf) {
-            for line in text.lines() {
-                if line.contains("\"path\"") {
-                    let pieces: Vec<&str> = line.split('"').collect();
-                    if let Some(path) = pieces.get(3) {
-                        libraries.push(PathBuf::from(path.replace("\\\\", "\\")));
+    for (key, value_name) in keys {
+        let output = Command::new("reg")
+            .args(["query", key, "/v", value_name])
+            .output();
+        let Ok(output) = output else { continue; };
+        if !output.status.success() { continue; }
+        let text = String::from_utf8_lossy(&output.stdout);
+        for line in text.lines() {
+            if line.contains(value_name) {
+                if let Some((_, value)) = line.split_once("REG_SZ") {
+                    let path = value.trim();
+                    if !path.is_empty() {
+                        roots.push(PathBuf::from(path.replace("\\\\", "\\")));
                     }
                 }
             }
         }
     }
-    libraries.sort();
-    libraries.dedup();
+    roots
+}
 
-    let mut games = Vec::new();
-    for library in libraries {
-        let common = library.join("steamapps").join("common");
-        if let Ok(entries) = fs::read_dir(common) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    games.push((name, path.to_string_lossy().to_string()));
+#[cfg(not(target_os = "windows"))]
+fn steam_registry_roots() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+fn vdf_string_value(text: &str, key: &str) -> Option<String> {
+    for line in text.lines() {
+        let pieces: Vec<&str> = line.split('"').collect();
+        if pieces.len() >= 4 && pieces[1] == key {
+            let value = pieces[3].trim();
+            if !value.is_empty() {
+                return Some(value.replace("\\\\", "\\"));
+            }
+        }
+    }
+    None
+}
+
+fn discover_steam_games() -> Vec<(String, String)> {
+    let mut roots = steam_registry_roots();
+    if let Some(path) = std::env::var_os("STEAM_PATH") {
+        roots.push(PathBuf::from(path));
+    }
+    if let Some(path) = std::env::var_os("PROGRAMFILES(X86)") {
+        roots.push(PathBuf::from(path).join("Steam"));
+    }
+    if let Some(path) = std::env::var_os("PROGRAMFILES") {
+        roots.push(PathBuf::from(path).join("Steam"));
+    }
+    if let Some(path) = dirs::home_dir() {
+        roots.push(path.join(".steam").join("steam"));
+        roots.push(path.join(".local").join("share").join("Steam"));
+    }
+
+    let mut libraries = Vec::new();
+    for root in roots {
+        if root.join("steamapps").is_dir() {
+            libraries.push(root.clone());
+        }
+        let vdf_path = root.join("steamapps").join("libraryfolders.vdf");
+        if let Ok(text) = fs::read_to_string(vdf_path) {
+            for line in text.lines() {
+                if let Some(path) = vdf_string_value(line, "path") {
+                    let library = PathBuf::from(path);
+                    if library.join("steamapps").is_dir() {
+                        libraries.push(library);
+                    }
                 }
             }
         }
     }
+
+    let mut unique_libraries = Vec::new();
+    let mut seen_libraries = std::collections::HashSet::new();
+    for library in libraries {
+        let normalized = library.canonicalize().unwrap_or(library);
+        let key = normalized.to_string_lossy().to_lowercase();
+        if seen_libraries.insert(key) {
+            unique_libraries.push(normalized);
+        }
+    }
+
+    let mut games = Vec::new();
+    let mut seen_games = std::collections::HashSet::new();
+    for library in unique_libraries {
+        let steamapps = library.join("steamapps");
+        let Ok(entries) = fs::read_dir(&steamapps) else { continue; };
+        for entry in entries.flatten() {
+            let manifest_path = entry.path();
+            let filename = entry.file_name().to_string_lossy().to_string();
+            if !filename.starts_with("appmanifest_") || manifest_path.extension().and_then(|x| x.to_str()) != Some("acf") {
+                continue;
+            }
+            let Ok(manifest) = fs::read_to_string(&manifest_path) else { continue; };
+            let Some(install_dir) = vdf_string_value(&manifest, "installdir") else { continue; };
+            let install_path = steamapps.join("common").join(&install_dir);
+            if !install_path.is_dir() {
+                continue;
+            }
+            let name = vdf_string_value(&manifest, "name").unwrap_or(install_dir);
+            let canonical = install_path.canonicalize().unwrap_or(install_path);
+            let path_text = canonical.to_string_lossy().to_string();
+            let key = path_text.to_lowercase();
+            if seen_games.insert(key) {
+                games.push((name, path_text));
+            }
+        }
+    }
     games.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
-    games.dedup_by(|a, b| a.1.eq_ignore_ascii_case(&b.1));
     games
 }
