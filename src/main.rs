@@ -402,13 +402,13 @@ impl PristalApp {
     }
 
     fn remove_mod(&mut self, mod_id: Uuid) {
-        let Some(game) = self.selected_game_mut() else { return; };
-        let Some(index) = game.mods.iter().position(|m| m.id == mod_id) else { return; };
-        if game.mods[index].enabled {
+        let Some(game_index) = self.library.games.iter().position(|g| Some(g.id) == self.selected_game) else { return; };
+        let Some(index) = self.library.games[game_index].mods.iter().position(|m| m.id == mod_id) else { return; };
+        if self.library.games[game_index].mods[index].enabled {
             self.set_status("Сначала выключи мод, затем удаляй его из библиотеки.", true);
             return;
         }
-        let removed = game.mods.remove(index);
+        let removed = self.library.games[game_index].mods.remove(index);
         let _ = fs::remove_file(removed.archive_path);
         if self.selected_mod == Some(mod_id) {
             self.selected_mod = None;
@@ -1146,9 +1146,7 @@ fn load_library() -> Result<LibraryData> {
 }
 fn save_library(library: &LibraryData) -> Result<()> {
     let path = library_file()?;
-    let temp = path.with_extension("json.tmp");
-    fs::write(&temp, serde_json::to_vec_pretty(library)?)?;
-    fs::rename(temp, path)?;
+    fs::write(&path, serde_json::to_vec_pretty(library)?)?;
     Ok(())
 }
 
@@ -1312,6 +1310,11 @@ fn disable_mod_files(game_dir: &Path, installed: &[InstalledFile]) -> Result<()>
         let current = fs::read(&destination).with_context(|| format!("Не найден файл мода: {}", destination.display()))?;
         if sha256(&current) != file.installed_hash {
             bail!("файл был изменён после установки мода: {}. Он оставлен без изменений.", file.relative_path);
+        }
+        if let Some(backup) = &file.backup_path {
+            if !Path::new(backup).is_file() {
+                bail!("не найдена резервная копия: {backup}");
+            }
         }
     }
     for file in installed {
