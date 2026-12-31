@@ -1231,10 +1231,18 @@ fn validate_zip(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 fn safe_zip_path(name: &str) -> Result<PathBuf> {
-    if name.is_empty() || name.starts_with('/') || name.starts_with('\\') || name.contains('\\') || name.contains(':') {
+    // ZIP files created on Windows commonly use backslashes in entry names.
+    // Normalize both separators before validating traversal and absolute paths.
+    let normalized = name.replace('\\', "/");
+    if normalized.is_empty()
+        || normalized.starts_with('/')
+        || normalized.contains(':')
+        || normalized.contains('\0')
+    {
         bail!("в архиве обнаружен небезопасный путь: {name}");
     }
-    let path = Path::new(name);
+
+    let path = Path::new(&normalized);
     let mut clean = PathBuf::new();
     for component in path.components() {
         match component {
