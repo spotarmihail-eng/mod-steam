@@ -1,0 +1,43 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ModSteam.exe (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release executable
+        run: cargo build --release
+
+      - name: Rename executable
+        shell: pwsh
+        run: Copy-Item target/release/mod-steam.exe ModSteam.exe
+
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: ModSteam-Windows-x64
+          path: ModSteam.exe
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ModSteam.exe
+          generate_release_notes: true
