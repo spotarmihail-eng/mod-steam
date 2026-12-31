@@ -1,0 +1,17 @@
+// Experimental Blood companion module for Mod Steam.
+// The production Windows executable currently uses the equivalent checked
+// implementation in Rust because the Blood toolchain is still pre-alpha.
+
+pub fn is_safe_relative_path(path: str) -> bool {
+    if path.is_empty() || path.starts_with("/") || path.contains("\\") {
+        return false
+    }
+
+    for part in path.split("/") {
+        if part == ".." || part == "." || part.is_empty() {
+            return false
+        }
+    }
+
+    true
+}
